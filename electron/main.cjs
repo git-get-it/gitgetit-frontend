@@ -8,18 +8,23 @@ const { setTimeout: delay } = require('node:timers/promises')
 const root = path.resolve(__dirname, '..')
 const backend = path.resolve(root, '..', 'backend')
 const bundled = process.platform === 'win32' && app.isPackaged
+const workerExe = path.join(backend, 'gitgetit-worker')
+const frozen = !bundled && path.dirname(root) === process.resourcesPath && fs.existsSync(workerExe)
 const python = bundled ? path.join(process.resourcesPath,'python','python.exe') :
   process.env.GITGETIT_PYTHON || path.join(backend, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
-if (bundled && !process.env.GITHUB_CLIENT_ID) {
+if ((bundled || frozen) && !process.env.GITHUB_CLIENT_ID) {
   process.env.GITHUB_CLIENT_ID = fs.readFileSync(path.join(process.resourcesPath,'client-id'),'utf8').trim()
 }
 let worker, keyDialog, win, origin, stopping = false
 
+function runBackend(script, args, stdio) {
+  const prefix = frozen ? (script === 'desktop_key.py' ? ['--key'] : []) : ['-B', script]
+  return spawn(frozen ? workerExe : python, [...prefix, ...args], {cwd:backend, windowsHide:true, stdio})
+}
+
 function startWorker() {
   return new Promise((resolve, reject) => {
-    worker = spawn(python, ['-B', 'desktop.py', '--desktop', '--ui', path.join(root, 'dist')], {
-      cwd: backend, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit']
-    })
+    worker = runBackend('desktop.py', ['--desktop', '--ui', path.join(root, 'dist')], ['pipe', 'pipe', 'inherit'])
     const timeout = setTimeout(() => reject(Error('Timed out starting the Python worker.')), 45000)
     const lines = createInterface({input:worker.stdout})
     lines.on('line', line => {
@@ -110,7 +115,7 @@ ipcMain.handle('configure-key', (e, provider, account) => {
   if (!trusted(e) || keyDialog || !Number.isSafeInteger(account) ||
     !['openai','openrouter','gemini','claude'].includes(provider)) throw Error('Invalid key request')
   return new Promise((resolve, reject) => {
-    keyDialog = spawn(python,['-B','desktop_key.py',provider,String(account)],{cwd:backend,windowsHide:true,stdio:'ignore'})
+    keyDialog = runBackend('desktop_key.py', [provider, String(account)], 'ignore')
     keyDialog.once('error', error => { keyDialog = null; reject(error) })
     keyDialog.once('exit', code => {
       keyDialog = null
